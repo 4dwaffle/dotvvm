@@ -25,7 +25,7 @@ Options:
     --samples-port      (default = 16019).
     --samples-port-api  (default = 50001).
     --trx-name          (default = ui-test-results.trx).
-    --shards            How many browsers run the tests at once (default = 4). Shard N uses the port samples-port + N.
+    --shards            How many browsers run the tests at once (default = 3). Shard N uses the port samples-port + N.
 EOF
             shift
             exit 0
@@ -97,7 +97,7 @@ export DOTVVM_ROOT=$ROOT
 CONFIGURATION="${BUILD_CONFIGURATION:-Release}"
 ASPNETCORE_ENV="${ASPNETCORE_ENV:-Production}"
 FIRST_DISPLAY=42
-SHARDS="${SHARDS:-4}"
+SHARDS="${SHARDS:-3}"
 SLN="$ROOT/ci/linux/Linux.sln"
 TEST_RESULTS_DIR="$ROOT/artifacts/test"
 SAMPLES_DIR="$ROOT/src/Samples/Tests/Tests"

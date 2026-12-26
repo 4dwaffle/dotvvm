@@ -7,7 +7,7 @@ param(
     [string] $samplesApiAspNetCorePort = "50001",
     [string] $trxName = "ui-test-results.trx",
     # how many browsers run the tests at once, shard N uses the port $samplesOwinPort + N
-    [int] $shards = 4)
+    [int] $shards = 3)
 
 # set the codepage to UTF-8
 chcp 65001
