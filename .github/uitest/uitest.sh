@@ -2,7 +2,7 @@
 
 PROGRAM='uitest.sh'
 SHORTOPTS="h"
-LONGOPTS="help,root:,config:,environment:,samples-profile:,samples-port:,samples-port-api:,trx-name:"
+LONGOPTS="help,root:,config:,environment:,samples-profile:,samples-port:,samples-port-api:,trx-name:,shards:"
 TEMP=$(getopt -o "$SHORTOPTS" -l "$LONGOPTS" -n "$PROGRAM" -- "$@")
 if [ $? -ne 0 ]; then
         exit 1
@@ -25,6 +25,7 @@ Options:
     --samples-port      (default = 16019).
     --samples-port-api  (default = 50001).
     --trx-name          (default = ui-test-results.trx).
+    --shards            How many browsers run the tests at once (default = 4). Shard N uses the port samples-port + N.
 EOF
             shift
             exit 0
@@ -64,6 +65,11 @@ EOF
             shift 2
             continue
         ;;
+        '--shards')
+            SHARDS="$2"
+            shift 2
+            continue
+        ;;
         '--')
             shift
             break
@@ -90,9 +96,9 @@ export DOTVVM_ROOT=$ROOT
 
 CONFIGURATION="${BUILD_CONFIGURATION:-Release}"
 ASPNETCORE_ENV="${ASPNETCORE_ENV:-Production}"
-DISPLAY="${DISPLAY:-":42"}"
+FIRST_DISPLAY=42
+SHARDS="${SHARDS:-4}"
 SLN="$ROOT/ci/linux/Linux.sln"
-export DISPLAY
 TEST_RESULTS_DIR="$ROOT/artifacts/test"
 SAMPLES_DIR="$ROOT/src/Samples/Tests/Tests"
 SAMPLES_PROFILE="${SAMPLES_PROFILE:-seleniumconfig.aspnetcorelatest.chrome.json}"
@@ -104,7 +110,7 @@ echo "ROOT=$ROOT"
 echo "SLN=$SLN"
 echo "CONFIGURATION=$CONFIGURATION"
 echo "ASPNETCORE_ENV=$ASPNETCORE_ENV"
-echo "DISPLAY=$DISPLAY"
+echo "SHARDS=$SHARDS"
 echo "TEST_RESULTS_DIR=$TEST_RESULTS_DIR"
 echo "SAMPLES_DIR=$SAMPLES_DIR"
 echo "SAMPLES_PROFILE=$SAMPLES_PROFILE"
@@ -164,21 +170,28 @@ function wait_sample {
     done
 }
 
-function start_samples {
+function build_samples {
     PROJECT=$1
-    PORT=$2
-    PID_VAR=$3
 
     dotnet build "$ROOT/${PROJECT}" \
         -p:WarningLevel=0 \
         --no-restore \
         --configuration "$CONFIGURATION"
+    if [ $? -ne 0 ]; then
+        echo >&2 "The ${PROJECT} sample project failed to build."
+        exit 1
+    fi
 
     echo "Project '${PROJECT}' compiled"
+}
+
+function start_samples {
+    PROJECT=$1
+    PORT=$2
+    PID_VAR=$3
 
     dotnet run --project "$ROOT/${PROJECT}" \
-        -p:WarningLevel=0 \
-        --no-restore \
+        --no-build \
         --configuration "$CONFIGURATION" \
         -- \
         --urls "http://localhost:${PORT}/" \
@@ -213,21 +226,34 @@ clean_uitest
 
 start_group "Start Xvfb"
 {
-
-    Xvfb $DISPLAY -screen 0 1920x1080x16 &
-    XVFB_PID=$!
-    if [ $? -ne 0 ]; then
-        echo >&2 "Xvfb failed to start."
-        exit 1
-    fi
-    echo >&2 "Xvfb running with PID=${XVFB_PID}."
+    # one display per shard, so the browsers don't steal focus from each other
+    XVFB_PIDS=()
+    for ((i = 0; i < SHARDS; i++)); do
+        Xvfb ":$((FIRST_DISPLAY + i))" -screen 0 1920x1080x16 &
+        XVFB_PIDS+=($!)
+    done
+    sleep 1
+    for pid in "${XVFB_PIDS[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo >&2 "Xvfb failed to start."
+            exit 1
+        fi
+    done
+    echo >&2 "Xvfb running with PIDs ${XVFB_PIDS[*]}."
 }
 end_group
 
 start_group "Start samples"
 {
+    build_samples "src/Samples/Api.AspNetCoreLatest"
+    build_samples "src/Samples/AspNetCoreLatest"
+
     start_samples "src/Samples/Api.AspNetCoreLatest" "${SAMPLES_PORT_API}" "SAMPLES_API_PID"
-    start_samples "src/Samples/AspNetCoreLatest" "${SAMPLES_PORT}" "SAMPLES_PID"
+    SAMPLES_PIDS=()
+    for ((i = 0; i < SHARDS; i++)); do
+        start_samples "src/Samples/AspNetCoreLatest" "$((SAMPLES_PORT + i))" "SAMPLES_PID"
+        SAMPLES_PIDS+=("$SAMPLES_PID")
+    done
 }
 end_group
 
@@ -244,16 +270,23 @@ if [[ ${SAMPLES_PROFILE,,} != *"aspnetcorelatest"* ]]; then
 fi
 
 
-start_group "Run UI tests"
+# the script creates a log group for each shard
 {
-    dotnet test "$SAMPLES_DIR" \
-        --filter "Category!=owin-only&$test_env_filter" \
+    dotnet build "$SAMPLES_DIR" \
         --no-restore \
-        --configuration $CONFIGURATION \
-        --logger "trx;LogFileName=$TRX_NAME" \
-        --results-directory "$TEST_RESULTS_DIR"
+        --configuration "$CONFIGURATION" \
+        -p:WarningLevel=0 &&
+    pwsh "$ROOT/.github/uitest/Invoke-UITestShards.ps1" \
+        -testAssembly "$ROOT/artifacts/bin/DotVVM.Samples.Tests/$CONFIGURATION/net8.0/DotVVM.Samples.Tests.dll" \
+        -samplesPort "$SAMPLES_PORT" \
+        -shardCount "$SHARDS" \
+        -firstDisplay "$FIRST_DISPLAY" \
+        -filter "Category!=owin-only&$test_env_filter" \
+        -resultsDir "$TEST_RESULTS_DIR" \
+        -trxName "$TRX_NAME"
+    TESTS_EXIT_CODE=$?
 }
-end_group
 
-kill $XVFB_PID $SAMPLES_PID $SAMPLES_API_PID 2>/dev/null
+kill "${XVFB_PIDS[@]}" "${SAMPLES_PIDS[@]}" "$SAMPLES_API_PID" 2>/dev/null
 clean_uitest
+exit $TESTS_EXIT_CODE
