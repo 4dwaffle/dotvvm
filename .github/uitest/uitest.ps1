@@ -5,7 +5,9 @@ param(
     [string] $samplesOwinPort = "5407",
     [string] $samplesApiOwinPort = "61453",
     [string] $samplesApiAspNetCorePort = "50001",
-    [string] $trxName = "ui-test-results.trx")
+    [string] $trxName = "ui-test-results.trx",
+    # how many browsers run the tests at once, shard N uses the port $samplesOwinPort + N
+    [int] $shards = 4)
 
 # set the codepage to UTF-8
 chcp 65001
@@ -233,39 +235,34 @@ try {
             "$root\artifacts"
     }
 
-    Start-Sample $samplesOwinName $samplesOwinPath $samplesOwinPort
-    Test-Sample $samplesOwinName $samplesOwinPort
+    for ($i = 0; $i -lt $shards; $i++) {
+        Start-Sample "$samplesOwinName.$i" $samplesOwinPath ([int]$samplesOwinPort + $i)
+        Test-Sample "$samplesOwinName.$i" ([int]$samplesOwinPort + $i)
+    }
     Start-Sample $samplesApiOwinName $samplesApiOwinPath $samplesApiOwinPort
     Test-Sample $samplesApiOwinName $samplesApiOwinPort
     Start-Sample $samplesApiAspNetCoreName $samplesApiAspNetCorePath $samplesApiAspNetCorePort
     Test-Sample $samplesApiAspNetCoreName $samplesApiAspNetCorePort
 
-    Invoke-RequiredCmds "Run UI tests" {
-        $uiTestProcess = Start-Process -PassThru -NoNewWindow -FilePath "dotnet.exe" -ArgumentList `
-            "test", `
-            "$testDir", `
-            "--configuration", `
-            "$config", `
-            "--no-restore", `
-            "--logger", `
-            "trx;LogFileName=$TrxName", `
-            "--logger", `
-            "console;verbosity=normal", `
-            "-p:WarningLevel=0", `
-            "--filter", `
-            "Category!=prod-only&Category!=aspnetcore-latest-only", `
-            "--results-directory", `
-            "$testResultsDir"
-        Wait-Process -InputObject $uiTestProcess
-        if ($uiTestProcess.ExitCode -ne 0) {
-            Write-Host "The test process returned $($uiTestProcess.ExitCode). Ignoring."
-        }
+    # not in Invoke-RequiredCmds, because it hides the exit codes and log groups cannot be nested
+    dotnet build $testDir --no-restore --configuration $config -p:WarningLevel=0
+    if ($LASTEXITCODE -ne 0) {
+        throw "Building the UI tests failed with exit code $LASTEXITCODE."
     }
+    & "$PSScriptRoot\Invoke-UITestShards.ps1" `
+        -testAssembly "$root\artifacts\bin\DotVVM.Samples.Tests\$config\net8.0\DotVVM.Samples.Tests.dll" `
+        -samplesPort $samplesOwinPort `
+        -shardCount $shards `
+        -filter "Category!=prod-only&Category!=aspnetcore-latest-only" `
+        -resultsDir $testResultsDir `
+        -trxName $trxName
 
 }
 finally {
-    Test-Sample $samplesOwinName $samplesOwinPort
-    Stop-Sample $samplesOwinName
+    for ($i = 0; $i -lt $shards; $i++) {
+        Test-Sample "$samplesOwinName.$i" ([int]$samplesOwinPort + $i)
+        Stop-Sample "$samplesOwinName.$i"
+    }
     Stop-Sample $samplesApiOwinName
     Stop-Sample $samplesApiAspNetCoreName
 }
