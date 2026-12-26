@@ -74,7 +74,10 @@ function Start-Shard([int] $index, [string] $name, [string[]] $classes) {
         "--filter", "($filter)&($classFilter)",
         "--logger", "trx;LogFileName=$name.trx",
         "--logger", "console;verbosity=normal",
-        "--results-directory", $workDir)) {
+        "--results-directory", $workDir,
+        # The Selenium library runs one test at a time anyway. When xUnit starts several classes at once,
+        # they sometimes fail with a NullReferenceException while the library is being initialized.
+        "--", "xUnit.ParallelizeTestCollections=false")) {
         $startInfo.ArgumentList.Add($argument)
     }
     $startInfo.WorkingDirectory = $shardDir
