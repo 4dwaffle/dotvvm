@@ -111,7 +111,9 @@ function Wait-Shard($shard) {
     if ($timedOut) {
         Stop-Shard $shard
     }
-    [System.Threading.Tasks.Task]::WaitAll($shard.Copying, 10000) > $null
+    # Reads the rest of the output. This does not finish while a leftover browser process has the streams open,
+    # but everything written by the exited test process is read almost immediately.
+    [System.Threading.Tasks.Task]::WaitAll($shard.Copying, 1000) > $null
     $shard.Logs | ForEach-Object { $_.Flush() }
 
     Write-Host "::group::UI tests ($($shard.Name))"
